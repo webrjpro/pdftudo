@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Conversor PDF em Lote</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    
+    <!-- Babel para JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Bibliotecas de PDF e ZIP -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+    
+    <!-- Ícones Lucide -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f3f4f6;
+        }
+        .drag-active {
+            border-color: #3b82f6;
+            background-color: #eff6ff;
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+        const { jsPDF } = window.jspdf;
+
+        function App() {
+            const [files, setFiles] = useState([]);
+            const [isProcessing, setIsProcessing] = useState(false);
+            const [progress, setProgress] = useState(0);
+            const [statusText, setStatusText] = useState("");
+            const [isDragActive, setIsDragActive] = useState(false);
+
+            useEffect(() => {
+                lucide.createIcons();
+            }, [files]);
+
+            const handleFileChange = (e) => {
+                if (e.target.files && e.target.files.length > 0) {
+                    const newFiles = Array.from(e.target.files);
+                    setFiles(prev => [...prev, ...newFiles]);
+                }
+            };
+
+            const handleDrop = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsDragActive(false);
+                
+                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                    const droppedFiles = Array.from(e.dataTransfer.files).filter(file => file.type.startsWith('image/'));
+                    setFiles(prev => [...prev, ...droppedFiles]);
+                }
+            };
+
+            const handleDragOver = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsDragActive(true);
+            };
+
+            const handleDragLeave = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsDragActive(false);
+            };
+
+            const removeFile = (indexToRemove) => {
+                setFiles(prev => prev.filter((_, index) => index !== indexToRemove));
+            };
+
+            const clearAll = () => {
+                setFiles([]);
+                setProgress(0);
+                setStatusText("");
+            };
+
+            // Função auxiliar para ler arquivo como DataURL
+            const readFileAsDataURL = (file) => {
+                return new Promise((resolve) => {
+                    const reader = new FileReader();
+                    reader.onload = (e) => resolve(e.target.result);
+                    reader.readAsDataURL(file);
+                });
+            };
+
+            // Função auxiliar para carregar imagem e pegar dimensões
+            const getImageProperties = (dataUrl) => {
+                return new Promise((resolve) => {
+                    const img = new Image();
+                    img.onload = () => {
+                        resolve({
+                            imgObj: img,
+                            width: img.width,
+                            height: img.height,
+                            ratio: img.width / img.height
+                        });
+                    };
+                    img.src = dataUrl;
+                });
+            };
+
+            const generatePDFsAndZip = async () => {
+                if (files.length === 0) return;
+
+                setIsProcessing(true);
+                setProgress(0);
+                setStatusText("Iniciando processamento...");
+
+                const zip = new JSZip();
+                const individualFolder = zip.folder("PDFs_Individuais");
+                
+                // PDF Mestre (Junta todos)
+                const docMerged = new jsPDF();
+                // Remove a primeira página padrão para adicionar as nossas limpas no loop
+                docMerged.deletePage(1); 
+
+                try {
+                    for (let i = 0; i < files.length; i++) {
+                        const file = files[i];
+                        setStatusText(`Processando ${i + 1} de ${files.length}: ${file.name}`);
+                        
+                        const dataUrl = await readFileAsDataURL(file);
+                        const { width, height, ratio } = await getImageProperties(dataUrl);
+
+                        // --- 1. Criar PDF Individual ---
+                        // Define orientação baseada na imagem
+                        const orientation = ratio > 1 ? 'landscape' : 'portrait';
+                        const docSingle = new jsPDF({ orientation: orientation, format: 'a4' });
+                        
+                        const pageWidth = docSingle.internal.pageSize.getWidth();
+                        const pageHeight = docSingle.internal.pageSize.getHeight();
+                        
+                        // Lógica de ajuste (Fit to Page) mantendo proporção
+                        let imgWidth = pageWidth;
+                        let imgHeight = pageWidth / ratio;
+
+                        if (imgHeight > pageHeight) {
+                            imgHeight = pageHeight;
+                            imgWidth = pageHeight * ratio;
+                        }
+
+                        const x = (pageWidth - imgWidth) / 2;
+                        const y = (pageHeight - imgHeight) / 2;
+
+                        docSingle.addImage(dataUrl, 'JPEG', x, y, imgWidth, imgHeight);
+                        
+                        // Adicionar ao ZIP na pasta individuais
+                        const pdfName = file.name.replace(/\.[^/.]+$/, "") + ".pdf";
+                        individualFolder.file(pdfName, docSingle.output('blob'));
+
+                        // --- 2. Adicionar ao PDF Mestre ---
+                        // Adiciona página ao mestre com a mesma orientação
+                        docMerged.addPage("a4", orientation);
+                        docMerged.addImage(dataUrl, 'JPEG', x, y, imgWidth, imgHeight);
+
+                        // Atualiza progresso
+                        setProgress(Math.round(((i + 1) / files.length) * 90));
+                    }
+
+                    setStatusText("Compactando arquivos...");
+                    
+                    // Salvar o PDF Mestre
+                    zip.file("Todos_Juntos_Unificado.pdf", docMerged.output('blob'));
+
+                    // Gerar o ZIP final
+                    const content = await zip.generateAsync({ type: "blob" });
+                    saveAs(content, "Imagens_Para_PDF.zip");
+
+                    setProgress(100);
+                    setStatusText("Concluído! Download iniciado.");
+                    setTimeout(() => {
+                        setIsProcessing(false);
+                        setProgress(0);
+                    }, 3000);
+
+                } catch (error) {
+                    console.error(error);
+                    setStatusText("Erro ao processar arquivos.");
+                    setIsProcessing(false);
+                }
+            };
+
+            return (
+                <div className="min-h-screen p-4 md:p-8 max-w-4xl mx-auto">
+                    <header className="mb-8 text-center">
+                        <div className="inline-flex items-center justify-center p-3 bg-blue-600 rounded-full mb-4 shadow-lg">
+                            <i data-lucide="files" className="text-white w-8 h-8"></i>
+                        </div>
+                        <h1 className="text-3xl font-bold text-gray-800">Conversor Imagem para PDF</h1>
+                        <p className="text-gray-500 mt-2">Converta em lote: PDFs individuais + PDF unificado em um único ZIP.</p>
+                    </header>
+
+                    {/* Área de Upload */}
+                    <div 
+                        className={`border-2 border-dashed rounded-xl p-8 text-center transition-colors cursor-pointer mb-8 ${isDragActive ? 'drag-active' : 'border-gray-300 bg-white hover:bg-gray-50'}`}
+                        onDragOver={handleDragOver}
+                        onDragLeave={handleDragLeave}
+                        onDrop={handleDrop}
+                        onClick={() => document.getElementById('fileInput').click()}
+                    >
+                        <input 
+                            id="fileInput" 
+                            type="file" 
+                            multiple 
+                            accept="image/*" 
+                            className="hidden" 
+                            onChange={handleFileChange}
+                        />
+                        <i data-lucide="upload-cloud" className="w-12 h-12 text-gray-400 mx-auto mb-4"></i>
+                        <p className="text-lg font-medium text-gray-700">Clique para selecionar ou arraste imagens aqui</p>
+                        <p className="text-sm text-gray-400 mt-1">Suporta JPG, PNG, WEBP</p>
+                    </div>
+
+                    {/* Lista de Arquivos */}
+                    {files.length > 0 && (
+                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden mb-8">
+                            <div className="p-4 border-b border-gray-100 flex justify-between items-center bg-gray-50">
+                                <h3 className="font-semibold text-gray-700">{files.length} Imagens selecionadas</h3>
+                                <button 
+                                    onClick={clearAll}
+                                    className="text-red-500 hover:text-red-700 text-sm font-medium flex items-center gap-1"
+                                >
+                                    <i data-lucide="trash-2" className="w-4 h-4"></i> Limpar tudo
+                                </button>
+                            </div>
+                            <div className="max-h-64 overflow-y-auto p-2">
+                                {files.map((file, index) => (
+                                    <div key={index} className="flex items-center justify-between p-3 hover:bg-gray-50 rounded-lg border-b border-gray-100 last:border-0">
+                                        <div className="flex items-center gap-3">
+                                            <div className="w-10 h-10 bg-gray-200 rounded overflow-hidden flex-shrink-0">
+                                                <img 
+                                                    src={URL.createObjectURL(file)} 
+                                                    alt="preview" 
+                                                    className="w-full h-full object-cover"
+                                                    onLoad={(e) => URL.revokeObjectURL(e.target.src)} 
+                                                />
+                                            </div>
+                                            <div>
+                                                <p className="text-sm font-medium text-gray-800 truncate max-w-xs">{file.name}</p>
+                                                <p className="text-xs text-gray-500">{(file.size / 1024).toFixed(1)} KB</p>
+                                            </div>
+                                        </div>
+                                        <button 
+                                            onClick={() => removeFile(index)}
+                                            className="p-2 text-gray-400 hover:text-red-500 transition-colors"
+                                            title="Remover imagem"
+                                        >
+                                            <i data-lucide="x" className="w-5 h-5"></i>
+                                        </button>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Controles de Ação */}
+                    <div className="flex flex-col items-center gap-4">
+                        {isProcessing ? (
+                            <div className="w-full max-w-md bg-white p-6 rounded-xl shadow-lg border border-blue-100">
+                                <div className="flex justify-between mb-2">
+                                    <span className="text-sm font-medium text-blue-600">{statusText}</span>
+                                    <span className="text-sm font-bold text-blue-600">{progress}%</span>
+                                </div>
+                                <div className="w-full bg-gray-200 rounded-full h-2.5">
+                                    <div 
+                                        className="bg-blue-600 h-2.5 rounded-full transition-all duration-300" 
+                                        style={{ width: `${progress}%` }}
+                                    ></div>
+                                </div>
+                            </div>
+                        ) : (
+                            <button
+                                onClick={generatePDFsAndZip}
+                                disabled={files.length === 0}
+                                className={`
+                                    flex items-center justify-center gap-2 px-8 py-4 rounded-xl text-lg font-bold shadow-lg transition-all transform hover:-translate-y-1
+                                    ${files.length === 0 
+                                        ? 'bg-gray-300 text-gray-500 cursor-not-allowed' 
+                                        : 'bg-green-600 text-white hover:bg-green-700 hover:shadow-green-200/50'}
+                                `}
+                            >
+                                <i data-lucide="file-archive" className="w-6 h-6"></i>
+                                Gerar ZIP (PDFs + Unificado)
+                            </button>
+                        )}
+                        
+                        {!isProcessing && files.length > 0 && (
+                            <p className="text-sm text-gray-500">
+                                O arquivo ZIP conterá uma pasta com PDFs individuais e um arquivo "Todos_Juntos.pdf".
+                            </p>
+                        )}
+                    </div>
+
+                    <footer className="mt-12 text-center text-gray-400 text-sm">
+                        <p>Processamento local e seguro. Nenhuma imagem é enviada para servidores.</p>
+                    </footer>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
